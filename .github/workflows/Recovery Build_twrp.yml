@@ -44,8 +44,18 @@ jobs:
   build:
     if: github.event.repository.owner.id == github.event.sender.id
     runs-on: ubuntu-24.04
+    timeout-minutes: 240
     permissions:
       contents: write
+    env:
+      MANIFEST_URL: ${{ inputs.MANIFEST_URL }}
+      MANIFEST_BRANCH: ${{ inputs.MANIFEST_BRANCH }}
+      DEVICE_TREE_URL: ${{ inputs.DEVICE_TREE_URL }}
+      DEVICE_TREE_BRANCH: ${{ inputs.DEVICE_TREE_BRANCH }}
+      DEVICE_PATH: ${{ inputs.DEVICE_PATH }}
+      DEVICE_NAME: ${{ inputs.DEVICE_NAME }}
+      MAKEFILE_NAME: ${{ inputs.MAKEFILE_NAME }}
+      BUILD_TARGET: ${{ inputs.BUILD_TARGET }}
     steps:
       - name: Check Out
         uses: actions/checkout@v4
@@ -63,11 +73,11 @@ jobs:
           set -e
           sudo apt-get update
           DEBIAN_FRONTEND=noninteractive sudo apt-get install -yq \
-            gperf gcc-multilib gcc-10-multilib g++-multilib g++-10-multilib \
+            gperf gcc-multilib g++-multilib \
             libc6-dev lib32ncurses-dev x11proto-core-dev libx11-dev tree lib32z-dev libgl1-mesa-dev libxml2-utils \
             xsltproc bc ccache lib32readline-dev lib32z1-dev liblz4-tool libncurses-dev libsdl1.2-dev \
             build-essential libgtk-3-dev libglu1-mesa-dev freeglut3-dev git libxml2 lzop pngcrush schedtool squashfs-tools \
-            imagemagick libbz2-dev lzma ncftp qemu-user-static libstdc++-10-dev libncurses6 python3 python-is-python3 tar
+            imagemagick libbz2-dev lzma ncftp qemu-user-static libncurses6 python3 python-is-python3 tar
 
       - name: Install OpenJDK
         uses: actions/setup-java@v4
@@ -79,10 +89,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: twrp-ccache-${{ github.event.inputs.DEVICE_NAME }}-${{ github.event.inputs.MANIFEST_BRANCH }}-${{ github.run_id }}
+          key: twrp-ccache-${{ inputs.DEVICE_NAME }}-${{ inputs.MANIFEST_BRANCH }}
           restore-keys: |
-            twrp-ccache-${{ github.event.inputs.DEVICE_NAME }}-${{ github.event.inputs.MANIFEST_BRANCH }}-
-            twrp-ccache-${{ github.event.inputs.DEVICE_NAME }}-
+            twrp-ccache-${{ inputs.DEVICE_NAME }}-${{ inputs.MANIFEST_BRANCH }}-
+            twrp-ccache-${{ inputs.DEVICE_NAME }}-
 
       - name: Install repo
         run: |
@@ -99,41 +109,44 @@ jobs:
           cd "$GITHUB_WORKSPACE/workspace"
           git config --global user.name "robloxguyscripts-jpg"
           git config --global user.email "actions@users.noreply.github.com"
-          repo init --depth=1 -u "${{ github.event.inputs.MANIFEST_URL }}" -b "${{ github.event.inputs.MANIFEST_BRANCH }}"
+          repo init --depth=1 -u "$MANIFEST_URL" -b "$MANIFEST_BRANCH"
           repo sync -c -j4 --force-sync --no-clone-bundle --no-tags
 
       - name: Clone device tree
         run: |
           set -e
-          TARGET_DIR="$GITHUB_WORKSPACE/workspace/${{ github.event.inputs.DEVICE_PATH }}"
+          TARGET_DIR="$GITHUB_WORKSPACE/workspace/$DEVICE_PATH"
           rm -rf "$TARGET_DIR"
-          git clone --depth=1 "${{ github.event.inputs.DEVICE_TREE_URL }}" -b "${{ github.event.inputs.DEVICE_TREE_BRANCH }}" "$TARGET_DIR"
+          git clone --depth=1 "$DEVICE_TREE_URL" -b "$DEVICE_TREE_BRANCH" "$TARGET_DIR"
 
       - name: Building recovery
         run: |
           set -e
           cd "$GITHUB_WORKSPACE/workspace"
 
+          export LC_ALL=C
           export USE_CCACHE=1
           export CCACHE_EXEC=/usr/bin/ccache
           export CCACHE_DIR="$HOME/.ccache"
-          export _JAVA_OPTIONS="-Xmx4g"
+          export _JAVA_OPTIONS="-Xmx3g"
+          export WITH_TIDY=false
           ccache -M 10G
+          ccache -s || true
+
+          df -h
 
           source build/envsetup.sh
           export ALLOW_MISSING_DEPENDENCIES=true
 
-          lunch "${{ github.event.inputs.MAKEFILE_NAME }}-eng"
+          lunch "${MAKEFILE_NAME}-eng"
 
-          # Symlink workaround for /etc before building recoveryimage
-          rm -rf "out/target/product/${{ github.event.inputs.DEVICE_NAME }}/root/etc"
-          rm -rf "out/target/product/${{ github.event.inputs.DEVICE_NAME }}/recovery/root/etc"
+          rm -rf "out/target/product/${DEVICE_NAME}/root/etc"
+          rm -rf "out/target/product/${DEVICE_NAME}/recovery/root/etc"
 
-          # Cap parallelism to 2 jobs to prevent OOM SIGKILL around 59%
-          JOBS=2
-          make "${{ github.event.inputs.BUILD_TARGET }}image" -j"$JOBS"
+          make "${BUILD_TARGET}image" -j2
 
-          IMG_PATH="out/target/product/${{ github.event.inputs.DEVICE_NAME }}/${{ github.event.inputs.BUILD_TARGET }}.img"
+          ccache -s || true
+          IMG_PATH="out/target/product/${DEVICE_NAME}/${BUILD_TARGET}.img"
           test -f "$IMG_PATH"
           cp "$IMG_PATH" "$GITHUB_WORKSPACE/TWRP-Result.img"
 
@@ -141,6 +154,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: TWRP-Image-${{ github.event.inputs.DEVICE_NAME }}
+          name: TWRP-Image-${{ inputs.DEVICE_NAME }}
           path: TWRP-Result.img
           if-no-files-found: warn
