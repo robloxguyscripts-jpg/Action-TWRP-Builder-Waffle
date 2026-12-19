@@ -10,15 +10,15 @@ on:
       MANIFEST_BRANCH:
         description: 'MANIFEST_BRANCH'
         required: true
-        default: 'twrp-11'
+        default: 'twrp-12.1'
       DEVICE_TREE_URL:
         description: 'DEVICE_TREE_URL'
         required: true
-        default: 'https://github.com/Nico170420/device_lenovo_YT_X705X'
+        default: 'https://github.com/robloxguyscripts-jpg/android_device_lenovo_YT-X705X'
       DEVICE_TREE_BRANCH:
         description: 'DEVICE_TREE_BRANCH'
         required: true
-        default: 'android-12.1'
+        default: 'main'
       DEVICE_PATH:
         description: 'DEVICE_PATH'
         required: true
@@ -36,6 +36,10 @@ on:
         required: true
         default: 'recovery'
 
+concurrency:
+  group: twrp-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     if: github.event.repository.owner.id == github.event.sender.id
@@ -49,15 +53,21 @@ jobs:
       - name: Cleanup Hub Space
         uses: rokibhasansagar/slimhub_actions@main
 
+      - name: Set Swap Space
+        uses: pierotofy/set-swap-space@master
+        with:
+          swap-size-gb: 12
+
       - name: Prepare the environment
         run: |
-          sudo apt update && sudo apt upgrade -y
-          DEBIAN_FRONTEND=noninteractive sudo apt install -yq \
-              gperf gcc-multilib gcc-10-multilib g++-multilib g++-10-multilib \
-              libc6-dev lib32ncurses-dev x11proto-core-dev libx11-dev tree lib32z-dev libgl1-mesa-dev libxml2-utils \
-              xsltproc bc ccache lib32readline-dev lib32z1-dev liblz4-tool libncurses-dev libsdl1.2-dev \
-              build-essential libgtk-3-dev libglu1-mesa-dev freeglut3-dev git libxml2 lzop pngcrush schedtool squashfs-tools \
-              imagemagick libbz2-dev lzma ncftp qemu-user-static libstdc++-10-dev libncurses6 python3 python-is-python3 tar
+          set -e
+          sudo apt-get update
+          DEBIAN_FRONTEND=noninteractive sudo apt-get install -yq \
+            gperf gcc-multilib gcc-10-multilib g++-multilib g++-10-multilib \
+            libc6-dev lib32ncurses-dev x11proto-core-dev libx11-dev tree lib32z-dev libgl1-mesa-dev libxml2-utils \
+            xsltproc bc ccache lib32readline-dev lib32z1-dev liblz4-tool libncurses-dev libsdl1.2-dev \
+            build-essential libgtk-3-dev libglu1-mesa-dev freeglut3-dev git libxml2 lzop pngcrush schedtool squashfs-tools \
+            imagemagick libbz2-dev lzma ncftp qemu-user-static libstdc++-10-dev libncurses6 python3 python-is-python3 tar
 
       - name: Install OpenJDK
         uses: actions/setup-java@v4
@@ -65,63 +75,74 @@ jobs:
           distribution: 'zulu'
           java-version: '11'
 
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: twrp-ccache-${{ github.event.inputs.DEVICE_NAME }}-${{ github.event.inputs.MANIFEST_BRANCH }}-${{ github.run_id }}
+          restore-keys: |
+            twrp-ccache-${{ github.event.inputs.DEVICE_NAME }}-${{ github.event.inputs.MANIFEST_BRANCH }}-
+            twrp-ccache-${{ github.event.inputs.DEVICE_NAME }}-
+
       - name: Install repo
         run: |
-          mkdir ~/bin
-          curl https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
-          chmod a+x ~/bin/repo
+          set -e
+          mkdir -p ~/bin
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+          chmod +x ~/bin/repo
           sudo ln -sf ~/bin/repo /usr/bin/repo
 
-      - name: Initialize repo
+      - name: Initialize & Sync repo
         run: |
-          mkdir workspace
-          cd workspace
-          git config --global user.name "Nico170420"
-          git config --global user.email "b170420nc@gmail.com"
-          repo init --depth=1 -u ${{ github.event.inputs.MANIFEST_URL }} -b ${{ github.event.inputs.MANIFEST_BRANCH }}
-
-      - name: Repo Sync
-        run: |
-          cd workspace
-          repo sync -j$(nproc --all) --force-sync
+          set -e
+          mkdir -p "$GITHUB_WORKSPACE/workspace"
+          cd "$GITHUB_WORKSPACE/workspace"
+          git config --global user.name "robloxguyscripts-jpg"
+          git config --global user.email "actions@users.noreply.github.com"
+          repo init --depth=1 -u "${{ github.event.inputs.MANIFEST_URL }}" -b "${{ github.event.inputs.MANIFEST_BRANCH }}"
+          repo sync -c -j4 --force-sync --no-clone-bundle --no-tags
 
       - name: Clone device tree
         run: |
-          git clone ${{ github.event.inputs.DEVICE_TREE_URL }} -b ${{ github.event.inputs.DEVICE_TREE_BRANCH }} workspace/${{ github.event.inputs.DEVICE_PATH }}
-
-      - name: Set Swap Space
-        uses: pierotofy/set-swap-space@master
-        with:
-          swap-size-gb: 12
+          set -e
+          TARGET_DIR="$GITHUB_WORKSPACE/workspace/${{ github.event.inputs.DEVICE_PATH }}"
+          rm -rf "$TARGET_DIR"
+          git clone --depth=1 "${{ github.event.inputs.DEVICE_TREE_URL }}" -b "${{ github.event.inputs.DEVICE_TREE_BRANCH }}" "$TARGET_DIR"
 
       - name: Building recovery
-        run: | 
-          cd workspace
-          # Critical: Link python3 to python. Ubuntu 24.04 doesn't provide 'python' by default, 
-          # but AOSP 11 build scripts require it.
-          sudo ln -sf /usr/bin/python3 /usr/bin/python
-          
+        run: |
+          set -e
+          cd "$GITHUB_WORKSPACE/workspace"
+
+          export USE_CCACHE=1
+          export CCACHE_EXEC=/usr/bin/ccache
+          export CCACHE_DIR="$HOME/.ccache"
+          ccache -M 10G
+
           source build/envsetup.sh
           export ALLOW_MISSING_DEPENDENCIES=true
-          
-          # Select the device
-          lunch ${{ github.event.inputs.MAKEFILE_NAME }}-eng
-          
-          # --- THE 99% SYMLINK FIX ---
-          # We delete these folders AFTER 'lunch' but BEFORE 'make'.
-          # This forces the build system to recreate the /etc symlinks correctly,
-          # avoiding the "cannot create symlink" error that crashes the build at the end.
-          rm -rf out/target/product/${{ github.event.inputs.DEVICE_NAME }}/root/etc
-          rm -rf out/target/product/${{ github.event.inputs.DEVICE_NAME }}/recovery/root/etc
-          
-          # Start the actual build
-          make ${{ github.event.inputs.BUILD_TARGET }}image -j$(nproc --all)
-          
-          # Copy result to root for the artifact upload
-          cp out/target/product/${{ github.event.inputs.DEVICE_NAME }}/${{ github.event.inputs.BUILD_TARGET }}.img ../TWRP-Result.img
+
+          lunch "${{ github.event.inputs.MAKEFILE_NAME }}-eng"
+
+          # Symlink workaround for /etc before building recoveryimage
+          rm -rf "out/target/product/${{ github.event.inputs.DEVICE_NAME }}/root/etc"
+          rm -rf "out/target/product/${{ github.event.inputs.DEVICE_NAME }}/recovery/root/etc"
+
+          # Cap parallelism to reduce clang++/clang-tidy/rustc swap thrashing around 59%
+          JOBS=4
+          if [ "$(nproc --all)" -lt 4 ]; then
+            JOBS="$(nproc --all)"
+          fi
+          make "${{ github.event.inputs.BUILD_TARGET }}image" -j"$JOBS"
+
+          IMG_PATH="out/target/product/${{ github.event.inputs.DEVICE_NAME }}/${{ github.event.inputs.BUILD_TARGET }}.img"
+          test -f "$IMG_PATH"
+          cp "$IMG_PATH" "$GITHUB_WORKSPACE/TWRP-Result.img"
 
       - name: Upload Artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: TWRP-Image-${{ github.event.inputs.DEVICE_NAME }}
           path: TWRP-Result.img
+          if-no-files-found: warn
